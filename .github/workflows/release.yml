@@ -1,0 +1,30 @@
+name: Windows release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release]')
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Build Windows executable
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          .\build.bat
+      - name: Publish stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = python -c "from updates import VERSION;print(VERSION)"
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
+          gh release create "v$version" dist/ZapretOneClick.exe --target "$env:GITHUB_SHA" --title "Zapret OneClick v$version" --notes-file RELEASE_NOTES.md --latest

@@ -12,7 +12,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog
 
-from PIL import Image, ImageChops, ImageDraw, ImageTk
+from PIL import Image, ImageChops, ImageDraw, ImageTk, ImageFont
 
 try:  # чёткое окно на экранах с масштабом >100% (иначе Windows растягивает bitmap)
     ctypes.windll.shcore.SetProcessDpiAwareness(1)
@@ -20,6 +20,7 @@ except Exception:
     pass
 
 import diag
+import updates
 import engine
 from gfx import GfxMixin, ease_out, hex2rgb, mix
 from tgproxy import TgProxy
@@ -29,7 +30,7 @@ APP = "Zapret OneClick"
 # ── палитра zapret2-gui (index.css: «Violet-black glass») ───────────────────
 C_APP, C_SIDEBAR, C_CARD, C_CARDIN = "#09070f", "#110d1c", "#171226", "#0d0a16"
 C_RAISE, C_HOVER = "#1e1830", "#271f3e"
-INK, INK2, INK3, INK4, INK5 = "#f6f8fd", "#dde4f0", "#c0bad8", "#968eb4", "#686082"
+INK, INK2, INK3, INK4, INK5 = "#f6f8fd", "#dde4f0", "#c0bad8", "#ada6c7", "#928aaa"
 ACCENT, ACCENT_SOFT, ACCENT_FILL, ACCENT2 = "#a78bfa", "#c4b5fd", "#8b5cf6", "#e879f9"
 OK, DANGER, WARN = "#34d399", "#ff453a", "#ffb340"
 LINE = lambda bg: mix(bg, "#ffffff", 0.09)
@@ -79,7 +80,7 @@ class App(GfxMixin, tk.Tk):
             self.iconphoto(True, self._icon_ref)
         except Exception:
             pass
-        self.geometry(f"{int(960 * S)}x{int(640 * S)}")
+        self.geometry(f"{int(1024 * S)}x{int(680 * S)}")
         self.minsize(int(900 * S), int(600 * S))
         self.configure(bg=C_APP)
         self._dark_titlebar()
@@ -105,6 +106,10 @@ class App(GfxMixin, tk.Tk):
         self.set_info = {}
         self._refresh_set_info()
         self.toasts: list = []
+        self.release = None
+        self.update_busy = self.installing = False
+        self.update_status = ""
+        self.after(5000, self._watch_updates)
         self.dl_busy = False
         self.diag_items: list = []
         self.diag_verdict = None
@@ -139,8 +144,8 @@ class App(GfxMixin, tk.Tk):
         self.after(50, self._pump)
         self.after(3000, self._watch)
         self.after(16, self._loop)
-        self.log("Готово. Нажмите большую кнопку.")
-        self.log(f"Папка zapret: {engine.zapret_dir()}")
+        self.log("Готово к подключению.")
+        self.log("Файлы zapret найдены." if self.set_info["ok"] else "Файлы zapret будут загружены при первом запуске обхода.")
         if self.proxy.imported:
             self.log("Telegram: используются настройки установленного TgWsProxy.")
 
@@ -167,6 +172,7 @@ class App(GfxMixin, tk.Tk):
             return
         if (pw, ph) != self.size:
             self.size = (pw, ph)
+            self._cache.clear()
             self.bg = self.make_bg(pw, ph, C_APP, BLOBS)
             self.photo = ImageTk.PhotoImage(Image.new("RGB", (pw, ph)))
             self.cv.itemconfigure(self.img_item, image=self.photo)
@@ -183,7 +189,7 @@ class App(GfxMixin, tk.Tk):
         if self.bg is not None and (self.dirty or moving or self.fade or live):
             self._draw(now)
             self.dirty = False
-        self.after(6 if (moving or self.fade or live) else 25, self._loop)
+        self.after(12 if moving or self.fade else (32 if live else 40), self._loop)
 
     def _snap(self, kind="state"):
         """Запомнить текущий кадр — следующие кадры плавно проявляются поверх него."""
@@ -250,7 +256,7 @@ class App(GfxMixin, tk.Tk):
 
     def card(self, x1, y1, x2, y2, fill=C_CARD, r=16):
         self.rr(x1, y1, x2, y2, r, fill, LINE(fill))
-        self.hline(x1 + r, x2 - r, y1 + 1, mix(fill, "#ffffff", 0.10))
+
 
     def button(self, x1, y1, x2, y2, label, cb, key, kind="ghost", size=10):
         hv, pr = self.hv(key), self.pr(key)
@@ -305,17 +311,36 @@ class App(GfxMixin, tk.Tk):
         self.blit(self._cached(("gb", w, h), make), px, py)
 
     # ═══════════════════════════ боковая панель ═══════════════════════════
+    def glyph(self, cx, cy, key, color, size=17):
+        codes = dict(home="\ue80f", tg="\ue724", diag="\ue9d9", log="\ue9f9",
+                     set="\ue713", arrow="\ue76c", route="\ue8ab", net="\ue839")
+        d = self.sc(size + 8)
+        def draw():
+            im = Image.new("RGBA", (d, d))
+            try:
+                font = ImageFont.truetype("segmdl2.ttf", self.sc(size))
+            except OSError:
+                return im
+            ink = ImageDraw.Draw(im)
+            c = codes[key]
+            l, t, r, b = ink.textbbox((0, 0), c, font=font)
+            ink.text(((d-l-r)//2, (d-t-b)//2), c, font=font, fill=color)
+            return im
+        self.blit(self._cached(("glyph", key, color, size), draw),
+                  self.sc(cx)-d//2, self.sc(cy+self.oy)-d//2)
+
     def _sidebar(self, x1, y1, x2, y2):
-        fill = mix(C_APP, C_SIDEBAR, 1.0)
-        self.rr(x1, y1, x2, y2, 18, (fill, 0.88), LINE(fill))
-        self.hline(x1 + 18, x2 - 18, y1 + 1, mix(fill, "#ffffff", 0.12))
-        # логотип
-        self.glow(x1 + 34, y1 + 36, 34, ACCENT_FILL, 0.45, 2.0)
-        self.ell(x1 + 34, y1 + 36, 16, ACCENT_FILL)
-        self.ell(x1 + 34, y1 + 36, 8, ACCENT2)
-        self.txt(x1 + 60, y1 + 24, "Zapret", 13, INK, True)
-        self.txt(x1 + 60, y1 + 44, "OneClick", 9, ACCENT)
-        y0 = y1 + 84
+        fill = C_SIDEBAR
+        self.rr(x1, y1, x2, y2, 20, fill, LINE(fill))
+        def logo():
+            with Image.open(Path(__file__).with_name("icon.png")) as im:
+                return im.convert("RGBA").resize((self.sc(44),)*2, Image.LANCZOS)
+        self.blit(self._cached("brand", logo), self.sc(x1+16), self.sc(y1+20))
+        self.txt(x1+70, y1+18, "Zapret", 15, INK, True)
+        self.txt(x1+71, y1+45, "O N E C L I C K", 8, ACCENT_SOFT, True)
+        self.hline(x1+18, x2-18, y1+82, LINE(fill))
+        self.txt(x1+22, y1+101, "РАЗДЕЛЫ", 8, INK5, True)
+        y0 = y1 + 126
         idx = [k for k, _ in self.PAGES].index(self.page)
         ny = self.tw_get("nav_y", idx * 48.0, 15, 0.1)   # плавный слайд подсветки
         self.rr(x1 + 10, y0 + ny, x2 - 10, y0 + ny + 42, 12, mix(fill, ACCENT_FILL, 0.20),
@@ -328,8 +353,13 @@ class App(GfxMixin, tk.Tk):
             if hv > 0.05 and act < 0.9:
                 self.rr(x1 + 10, y, x2 - 10, y + 42, 12, (C_RAISE, hv * 0.9))
             c = mix(mix(INK4, INK2, hv), ACCENT_SOFT, act)
-            self.txt(x1 + 36, y + 21, label, 11, c, act > 0.5, "w")
+            self.glyph(x1+34, y+21, key, c)
+            self.txt(x1 + 56, y + 21, label, 11, c, act > 0.5, "w")
             self.reg(x1 + 10, y, x2 - 10, y + 42, lambda k=key: self._goto(k), "nav_" + key)
+        if self.release and self.page != "set":
+            self.button(x1+12, y2-158, x2-12, y2-120, self.update_status if self.installing else
+                        "Обновить до " + self.release[0], self._update_click, "sideupdate", "primary")
+        self.txt(x1+22, y2-104, "СОСТОЯНИЕ", 8, INK5, True)
         self.rr(x1 + 12, y2 - 78, x2 - 12, y2 - 14, 12, C_CARDIN, LINE(C_CARDIN))
         for i, (name, on) in enumerate((("Обход DPI", self.on and not self.busy),
                                         ("Прокси Telegram", self.proxy.running))):
@@ -345,63 +375,86 @@ class App(GfxMixin, tk.Tk):
         self.txt(x1, y1, title, 20, INK, True)
         self.txt(x1, y1 + 34, sub, 10, INK4)
 
-    def _page_home(self, x1, y1, x2, y2):
-        self._header(x1, y1, x2, "Главная", "Обход блокировок Discord и YouTube · прокси для Telegram")
-        if self.busy:
-            self.chip(x2, y1 + 2, "Подбор…", WARN)
-        elif self.on:
-            self.chip(x2, y1 + 2, "Работает", OK)
-        else:
-            self.chip(x2, y1 + 2, "Отключено", INK5)
-        hy1, hy2 = y1 + 70, y1 + 70 + 220
-        self.card(x1, hy1, x2, hy2)
-        cx, cy, R = x1 + 150, (hy1 + hy2) / 2, 68
-        self._power(cx, cy, R)
-        tx = x1 + 290
-        title = "Подбираю стратегию" if self.busy else ("Защита включена" if self.on else "Защита отключена")
-        self.txt(tx, hy1 + 40, title, 19, INK, True)
-        if self.busy:
-            i, n, name, sc = self.prog
-            self.txt(tx, hy1 + 78, self.fit(self.status, 10, x2 - tx - 24), 10, INK3)
-            bx2 = x2 - 30
-            self.rr(tx, hy1 + 112, bx2, hy1 + 120, 4, C_CARDIN)
-            frac = self.tw_get("prog", i / max(n, 1), 5)
-            if frac > 0.005:
-                self.grad_bar(tx, hy1 + 112, tx + max(8, (bx2 - tx) * frac), hy1 + 120)
-            self.txt(tx, hy1 + 130, f"{i} из {n}", 9, INK4)
-            self.button(tx, hy1 + 160, tx + 130, hy1 + 192, "Отмена", self._toggle, "cancel", "ghost")
-        elif self.on:
-            self.txt(tx, hy1 + 78, f"Стратегия: {self.best or '—'}", 11, ACCENT_SOFT, True)
-            self.txt(tx, hy1 + 106, f"Доступно целей: {self.score[0]} из {self.score[1]}", 10, INK3)
-            self.button(tx, hy1 + 150, tx + 150, hy1 + 184, "Отключить", self._toggle, "off", "danger")
-        else:
-            self.txt(tx, hy1 + 78, "Одна кнопка: сама скачает zapret (если нужно),\nпереберёт стратегии и оставит лучшую.",
-                     10, INK4)
-            self.button(tx, hy1 + 140, tx + 170, hy1 + 178, "Включить", self._toggle, "on", "primary", 11)
-        sy1, sy2 = hy2 + 14, hy2 + 14 + 92
-        cw = (x2 - x1 - 28) / 3
-        stats = [
-            ("Стратегия", self.best or "—", "авто" if self.choice == "auto" else "вручную"),
-            ("Доступно целей", f"{self.score[0]}/{self.score[1]}" if self.score[1] else "—", "Discord · YouTube"),
-            ("Telegram", "Работает" if self.proxy.running else "Выключен", f"{self.proxy.host}:{self.proxy.port}"),
-        ]
-        for i, (a, b, c) in enumerate(stats):
-            sx = x1 + i * (cw + 14)
-            self.card(sx, sy1, sx + cw, sy2, r=14)
-            self.txt(sx + 16, sy1 + 14, a, 9, INK4)
-            self.txt(sx + 16, sy1 + 36, self.fit(b, 14, cw - 32, True), 14,
-                     OK if (i == 2 and self.proxy.running) else INK, True)
-            self.txt(sx + 16, sy1 + 66, c, 9, INK5)
-        ay1, ay2 = sy2 + 14, y2
-        if ay2 - ay1 > 60:
-            self.card(x1, ay1, x2, ay2, r=14)
-            self.txt(x1 + 16, ay1 + 12, "Активность", 9, INK4)
-            rows = max(1, int((ay2 - ay1 - 40) // 18))
-            for k, line in enumerate(self.logs[-rows:]):
-                self.txt(x1 + 16, ay1 + 34 + k * 18, self.fit(line, 9, x2 - x1 - 32, mono=True),
-                         9, INK3, False, "nw", True)
+    def _waves(self, x, y, width, height):
+        # Static artwork, rendered once per window size.
+        def render():
+            w, h = self.sc(width), self.sc(height)
+            im = Image.new("RGBA", (w*2, h*2))
+            draw = ImageDraw.Draw(im)
+            for i in range(28):
+                f = i/27
+                points = []
+                for j in range(161):
+                    u = j/160
+                    v = .50 + .23*math.sin(6*u+2*f) + .31*(f-.5)
+                    points.append((round(2*w*u), round(2*h*v)))
+                draw.line(points, fill=hex2rgb(mix(ACCENT, ACCENT2, f))+(105,), width=self.sc(1.5))
+            alpha = Image.linear_gradient("L").rotate(90).resize(im.size)
+            im.putalpha(ImageChops.multiply(im.getchannel("A"), alpha))
+            return im.resize((w,h), Image.LANCZOS)
+        self.blit(self._cached(("waves", width, height), render), self.sc(x), self.sc(y+self.oy))
 
-    # ── круглая кнопка питания ──────────────────────────────────────────
+    def _page_home(self, x1, y1, x2, y2):
+        self._header(x1, y1, x2, "Главная", "Управление подключением и проверка доступности")
+        y = y1 + 70
+        self.rr(x1, y, x2, y+220, 20, "#241942", "#48356d")
+        cx = x2 - min(182, (x2-x1)*.23)
+        self._waves(x1+220, y, x2-x1-220, 220)
+        self.glow(cx, y+110, 124, ACCENT_FILL, .42)
+        for radius in (82, 98):
+            self.ell(cx, y+110, radius, None, ("#cebfff", .22))
+        self._power(cx, y+110, 64)
+        tx = x1+28
+        room = cx-110-tx
+        color = WARN if self.busy else OK if self.on else ACCENT_SOFT
+        self.ell(tx+5, y+33, 4, color)
+        self.txt(tx+18, y+33, "DISCORD   /   YOUTUBE", 9, color, True, "w")
+        title = "Подбор стратегии" if self.busy else ("Обход включён" if self.on else "Обход отключён")
+        self.txt(tx, y+49, title, 22, INK, True)
+        if self.busy:
+            i, n, _, _ = self.prog
+            self.txt(tx, y+96, self.fit(f"{i}/{n}  ·  {self.status}", 10, room), 10, INK3)
+            self.rr(tx, y+128, tx+room, y+134, 3, C_CARDIN)
+            frac = self.tw_get("prog", min(1, i / max(n, 1)), 5)
+            if frac > .005:
+                self.grad_bar(tx, y+128, tx+max(8, room*frac), y+134)
+        else:
+            hint = ("Активная стратегия: " + (self.best or "—") if self.on else
+                    "Приложение проверит доступность сервисов\nи выберет лучшую стратегию." if self.choice == "auto" else
+                    "Выбрана стратегия: " + self.choice)
+            for i, line in enumerate(hint.splitlines()):
+                self.txt(tx, y+94+i*20, self.fit(line, 10, room), 10, INK2)
+        label, key, kind = (("Отменить", "cancel", "ghost") if self.busy else
+                            ("Отключить", "off", "danger") if self.on else ("Включить", "on", "primary"))
+        self.button(tx, y+153, tx+168, y+194, label, self._toggle, key, kind, 11)
+        top = y+234
+        cw = (x2-x1-28)/3
+        stats = [
+            ("route", "Стратегия", (self.best if self.on else None) or ("Авто" if self.choice == "auto" else self.choice), "set"),
+            ("net", "Доступно целей", f"{self.score[0]} из {self.score[1]}" if self.score[1] else "Нет данных", "diag"),
+            ("tg", "Прокси Telegram", "Работает" if self.proxy.running else "Выключен", "tg")]
+        for i, (icon, name, value, page) in enumerate(stats):
+            x = x1+i*(cw+14)
+            k = "jump_"+page
+            self.card(x, top, x+cw, top+100, mix(C_CARD, C_HOVER, self.hv(k)), 15)
+            self.glyph(x+25, top+28, icon, ACCENT, 16)
+            self.txt(x+42, top+28, name, 9, INK3, True, "w")
+            self.glyph(x+cw-20, top+28, "arrow", INK4, 10)
+            self.txt(x+17, top+51, self.fit(value, 14, cw-34, True), 14,
+                     OK if page=="tg" and self.proxy.running else INK, True)
+            self.reg(x, top, x+cw, top+100, lambda dest=page: self._goto(dest), k)
+        top += 114
+        self.card(x1, top, x2, y2)
+        self.txt(x1+18, top+13, "Последние события", 11, INK, True)
+        self.txt(x2-125, top+15, "Весь журнал  →", 10, mix(ACCENT, INK, self.hv("all_log")), True)
+        self.reg(x2-138, top+4, x2-6, top+39, lambda: self._goto("log"), "all_log")
+        self.hline(x1+18, x2-18, top+43, LINE(C_CARD))
+        rows = max(1, int((y2-top-50)//22))
+        for i, line in enumerate(reversed(self.logs[-rows:])):
+            yy = top+62+i*22
+            self.ell(x1+22, yy, 3, ACCENT if not i else INK5)
+            self.txt(x1+36, yy, self.fit(line, 9, x2-x1-54, mono=True), 9, INK3, False, "w", True)
+
     def _make_body(self, Rp, onq, hvq):
         ss = 3
         d = Rp * 2 + 6
@@ -499,7 +552,7 @@ class App(GfxMixin, tk.Tk):
         cy1 = y1 + 70
         self.card(x1, cy1, x2, cy1 + 262)
         rows = [("Адрес", f"{p.host}:{p.port}"),
-                ("Secret", p.secret[:6] + "•" * 20 + p.secret[-4:]),
+                ("Secret", "•" * 16),
                 ("Настройки", "TgWsProxy (config.json)" if p.imported else "собственные"),
                 ("Резерв", "WebSocket → Cloudflare → TCP" if p.cfg.get("cfproxy") else "WebSocket → TCP")]
         for i, (a, b) in enumerate(rows):
@@ -508,14 +561,14 @@ class App(GfxMixin, tk.Tk):
             self.txt(x1 + 150, yy, b, 10, INK, False, "nw", a == "Secret")
         yl = cy1 + 22 + 4 * 34
         self.rr(x1 + 22, yl, x2 - 22, yl + 36, 10, C_CARDIN, LINE(C_CARDIN))
-        self.txt(x1 + 34, yl + 18, self.fit(p.link, 9, x2 - x1 - 70, mono=True), 9, ACCENT_SOFT, False, "w", True)
+        self.txt(x1 + 34, yl + 18, self.fit(p.link.partition("&secret=")[0] + "&secret=••••••••", 9, x2 - x1 - 70, mono=True), 9, ACCENT_SOFT, False, "w", True)
         by = yl + 52
         if p.running:
             self.button(x1 + 22, by, x1 + 186, by + 36, "Остановить", self._tg_toggle, "tgs", "danger")
         else:
             self.button(x1 + 22, by, x1 + 186, by + 36, "Запустить", self._tg_toggle, "tgs", "primary")
         self.button(x1 + 198, by, x1 + 400, by + 36, "Подключить Telegram", self._open_tg, "tgo", "ghost")
-        self.button(x1 + 412, by, x1 + 600, by + 36, "Копировать ссылку", self._copy_link, "tgc", "ghost")
+        self.button(x1 + 412, by, x2 - 22, by + 36, "Копировать ссылку", self._copy_link, "tgc", "ghost")
         oy = cy1 + 262 + 14
         self.card(x1, oy, x2, oy + 66, r=14)
         self.txt(x1 + 22, oy + 14, "Запускать вместе с главной кнопкой", 11, INK, True)
@@ -547,7 +600,10 @@ class App(GfxMixin, tk.Tk):
         }
 
     def _page_set(self, x1, y1, x2, y2):
-        self._header(x1, y1, x2, "Настройки", "Папка zapret и выбор стратегии")
+        self._header(x1, y1, x2, "Настройки", "Zapret OneClick  " + updates.VERSION + "   ·   " + (self.update_status or "GitHub Releases"))
+        label = "Обновить до " + self.release[0] if self.release else "Проверить обновления"
+        self.button(x2-207, y1+2, x2, y1+37, "Подождите…" if self.update_busy else label,
+                    self._update_click, "update", "primary" if self.release else "ghost")
         info = self.set_info
         c1 = y1 + 70
         self.card(x1, c1, x2, c1 + 170)
@@ -565,17 +621,17 @@ class App(GfxMixin, tk.Tk):
         self.txt(x1 + 22, c2 + 16, "Стратегия", 11, INK, True)
         self.txt(x1 + 22, c2 + 40, "Авто — перебор всех и выбор лучшей по проверке Discord/YouTube", 9, INK4)
         label = "Авто (лучшая)" if self.choice == "auto" else self.choice
-        self.button(x1 + 22, c2 + 64, x1 + 330, c2 + 96, label + "  ˅", self._strategy_menu, "smenu", "ghost", 9)
+        self.button(x1 + 22, c2 + 64, x1 + 330, c2 + 96, self.fit(label, 9, 260, True) + "  ˅", self._strategy_menu, "smenu", "ghost", 9)
         c3 = c2 + 112 + 14
         self.card(x1, c3, x2, c3 + 112)
         self.txt(x1 + 22, c3 + 16, "Свои домены", 11, INK, True)
         n = info.get("user_n", 0)
-        self.txt(x1 + 22, c3 + 40, f"Добавлено доменов: {n}. Нужны, если часть видео или каналов YouTube не грузится "
-                                   "(файл lists\\list-general-user.txt)", 9, INK4)
+        self.txt(x1 + 22, c3 + 40, f"Добавлено доменов: {n}. Если некоторые видео не загружаются, обновите список.", 9, INK4)
         self.button(x1 + 22, c3 + 64, x1 + 250, c3 + 96, "Добавить домены YouTube", self._add_yt_domains,
                     "yt_add", "primary", 9)
         self.button(x1 + 262, c3 + 64, x1 + 440, c3 + 96, "Открыть список", self._open_user_list, "yt_open", "ghost", 9)
-        self.txt(x1, y2 - 18, "Приложение меняет в папке zapret только *-user.txt (по вашей кнопке или при отсутствии файла).",
+        if y2 - c3 > 145:
+            self.txt(x1, y2 - 18, "Приложение меняет в папке zapret только *-user.txt (по вашей кнопке или при отсутствии файла).",
                  9, INK5)
 
     # ── Диагностика ─────────────────────────────────────────────────────
@@ -597,7 +653,7 @@ class App(GfxMixin, tk.Tk):
         return [ln for ln in lines if ln]
 
     def _page_diag(self, x1, y1, x2, y2):
-        self._header(x1, y1, x2, "Диагностика", "Права, файлы, антивирус, драйвер и сеть — и что именно мешает")
+        self._header(x1, y1, x2, "Диагностика", "Поиск причин проблем с подключением")
         if self.diag_running:
             self.button(x2 - 170, y1 + 2, x2, y1 + 34, "Идёт проверка…", lambda: None, "dg_run", "ghost", 9)
         else:
@@ -605,7 +661,7 @@ class App(GfxMixin, tk.Tk):
             if self.diag_items:
                 self.button(x2 - 350, y1 + 2, x2 - 182, y1 + 34, "Копировать отчёт", self._copy_report,
                             "dg_copy", "ghost", 9)
-        by1, by2 = y1 + 62, y1 + 62 + 76
+        by1, by2 = y1 + 62, y1 + 62 + 94
         v = self.diag_verdict
         if self.diag_running:
             self.card(x1, by1, x2, by2, fill=mix(C_CARD, ACCENT_FILL, 0.08), r=14)
@@ -625,9 +681,10 @@ class App(GfxMixin, tk.Tk):
                 self.txt(x1 + 48, by1 + 38 + k * 15, ln, 9, INK3)
         else:
             self.card(x1, by1, x2, by2, r=14)
-            self.txt(x1 + 22, by1 + 18, "Нажмите «Запустить»", 12, INK, True)
-            self.txt(x1 + 22, by1 + 44, "Проверю права администратора, файлы zapret, антивирус, драйвер WinDivert,\n"
-                                        "конфликтующие программы и сеть — и подскажу, что исправить.", 9, INK4)
+            self.glyph(x1+44, by1+47, "diag", ACCENT, 30)
+            self.txt(x1 + 84, by1 + 18, "Что проверит диагностика", 12, INK, True)
+            self.txt(x1 + 84, by1 + 44, "Права администратора, файлы zapret, драйвер WinDivert,\n"
+                                        "антивирус, конфликты программ и доступность сети.", 9, INK4)
             return
         # список проверок
         ly = by2 + 14
@@ -787,6 +844,8 @@ class App(GfxMixin, tk.Tk):
             self.dirty = True
 
     def _press(self, e):
+        if self.installing:
+            return
         self.pressed, _ = self._hit(e)
         self.dirty = True
 
@@ -825,6 +884,26 @@ class App(GfxMixin, tk.Tk):
                     self._end_toast(*a)
                 elif kind == "dlbusy":
                     self.dl_busy = a[0]
+                elif kind == "update_progress":
+                    self.update_status = a[0]
+                elif kind == "update_done":
+                    self.update_busy = self.installing = False
+                    previous = self.release
+                    self.release, self.update_status = a
+                    if self.release and self.release != previous:
+                        self.toast("Доступна версия " + self.release[0], "info", sub="Нажмите «Обновить» в боковом меню")
+                elif kind == "update_ready":
+                    child = a[0]
+                    try:
+                        child.stdin.write(b"INSTALL\n")
+                        child.stdin.close()
+                    except OSError:
+                        self.update_busy = self.installing = False
+                        self.update_status = "Не удалось запустить установку"
+                    else:
+                        self.installing = False
+                        self._close()
+                        return
                 elif kind == "diag_item":
                     self.diag_items.append(a[0])
                     self.diag_off = max(0, len(self.diag_items) - 7)   # автопрокрутка к последним
@@ -856,6 +935,38 @@ class App(GfxMixin, tk.Tk):
         self.logbox.delete("1.0", "end")
         self.logbox.config(state="disabled")
         self.dirty = True
+
+    def _watch_updates(self):
+        self._update_click(check_only=True)
+        self.after(12*60*60*1000, self._watch_updates)
+
+    def _update_click(self, check_only=False):
+        if self.update_busy:
+            return
+        release = None if check_only else self.release
+        if release and (self.busy or self.dl_busy or self.diag_running):
+            self.toast("Дождитесь завершения текущей операции", "warn")
+            return
+        self.update_busy = True
+        self.installing = bool(release)
+        self.update_status = "Загрузка…" if release else "Проверка GitHub…"
+        self.dirty = True
+
+        def run():
+            try:
+                if release:
+                    child = updates.prepare(release, lambda msg: self.q.put(("update_progress", msg)))
+                    self.q.put(("update_ready", child))
+                else:
+                    found = updates.check()
+                    self.q.put(("update_done", found, "Доступно обновление" if found else "Установлена последняя версия"))
+            except Exception as exc:
+                msg = "Не удалось установить обновление" if release else "Не удалось проверить обновления"
+                self.q.put(("update_done", None, msg))
+                if not check_only:
+                    self.log(msg + " (" + type(exc).__name__ + ")")
+                    self.toast(msg, "error", sub="Проверьте сеть и доступ к папке приложения")
+        threading.Thread(target=run, daemon=True).start()
 
     def _watch(self):
         if self.on and not self.busy and not self.winws.alive:
@@ -978,7 +1089,7 @@ class App(GfxMixin, tk.Tk):
     def _copy_link(self):
         self.clipboard_clear()
         self.clipboard_append(self.proxy.link)
-        self.log("Ссылка скопирована: " + self.proxy.link)
+        self.log("Ссылка на прокси Telegram скопирована.")
 
     def _toggle_tg_auto(self):
         self.tg_auto = not self.tg_auto
@@ -1080,6 +1191,9 @@ class App(GfxMixin, tk.Tk):
         m.tk_popup(self.winfo_pointerx(), self.winfo_pointery())
 
     def _close(self):
+        if self.installing:
+            self.toast("Дождитесь окончания обновления", "info")
+            return
         self.cancel.set()
         self.winws.stop()
         self.proxy.stop()
